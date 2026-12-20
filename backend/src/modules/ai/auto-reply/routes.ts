@@ -16,6 +16,7 @@ import {
 } from './config-service.js';
 import { generateDraftForMessage, expireStaleDrafts } from './draft-service.js';
 import { invalidateDirectConfigCache, cancelAllDirectJobs } from './direct-service.js';
+import { invalidateRetrievalCache } from '../retrieval.js';
 
 const SKIP_LABELS: Record<string, string> = {
   disabled: 'Tính năng đang tắt',
@@ -268,10 +269,9 @@ export async function autoReplyRoutes(app: FastifyInstance) {
     try {
       return await prisma.salesPlaybookEntry.findMany({
         where: { orgId: request.user!.orgId },
-        orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
+        orderBy: { createdAt: 'asc' },
         select: {
-          id: true, title: true, category: true, keywords: true, content: true,
-          priority: true, enabled: true, updatedAt: true,
+          id: true, title: true, category: true, content: true, enabled: true, updatedAt: true,
           createdBy: { select: { fullName: true } },
         },
       });
@@ -281,28 +281,16 @@ export async function autoReplyRoutes(app: FastifyInstance) {
     }
   });
 
-  type PlaybookBody = {
-    title?: string; category?: string | null; keywords?: string[];
-    content?: string; priority?: number; enabled?: boolean;
-  };
+  type PlaybookBody = { title?: string; category?: string | null; content?: string; enabled?: boolean };
 
   function validatePlaybook(body: PlaybookBody, requireAll: boolean): string | null {
     if (requireAll || body.title !== undefined) {
       if (!body.title?.trim()) return 'Thiếu tiêu đề';
-      if (body.title.length > 200) return 'Tiêu đề tối đa 200 ký tự';
+      if (body.title.length > 1000) return 'Tiêu đề tối đa 1000 ký tự';
     }
     if (requireAll || body.content !== undefined) {
       if (!body.content?.trim()) return 'Thiếu nội dung';
-      if (body.content.length > 8000) return 'Nội dung tối đa 8000 ký tự';
-    }
-    if (body.keywords !== undefined) {
-      if (!Array.isArray(body.keywords) || body.keywords.some((k) => typeof k !== 'string')) {
-        return 'Từ khoá phải là mảng chuỗi';
-      }
-      if (body.keywords.length > 40) return 'Tối đa 40 từ khoá mỗi mục';
-    }
-    if (body.priority !== undefined && (!Number.isInteger(body.priority) || body.priority < 0 || body.priority > 100)) {
-      return 'Độ ưu tiên phải là số nguyên 0-100';
+      if (body.content.length > 20000) return 'Nội dung tối đa 20000 ký tự';
     }
     return null;
   }
@@ -313,19 +301,19 @@ export async function autoReplyRoutes(app: FastifyInstance) {
       const invalid = validatePlaybook(body, true);
       if (invalid) return reply.status(400).send({ error: invalid });
 
-      return await prisma.salesPlaybookEntry.create({
+      const created = await prisma.salesPlaybookEntry.create({
         data: {
           orgId: request.user!.orgId,
           title: body.title!.trim(),
           category: body.category?.trim() || null,
-          keywords: body.keywords ?? [],
           content: body.content!.trim(),
-          priority: body.priority ?? 0,
           enabled: body.enabled ?? true,
           createdById: request.user!.id,
         },
-        select: { id: true, title: true, category: true, keywords: true, content: true, priority: true, enabled: true },
+        select: { id: true, title: true, category: true, content: true, enabled: true },
       });
+      invalidateRetrievalCache(request.user!.orgId);
+      return created;
     } catch (err) {
       logger.error('[auto-reply] tạo kịch bản lỗi:', err);
       return reply.status(500).send({ error: 'Không tạo được mục kịch bản' });
@@ -345,18 +333,18 @@ export async function autoReplyRoutes(app: FastifyInstance) {
       });
       if (!existing) return reply.status(404).send({ error: 'Không tìm thấy mục kịch bản' });
 
-      return await prisma.salesPlaybookEntry.update({
+      const updated = await prisma.salesPlaybookEntry.update({
         where: { id },
         data: {
           title: body.title?.trim(),
           category: body.category === undefined ? undefined : (body.category?.trim() || null),
-          keywords: body.keywords,
           content: body.content?.trim(),
-          priority: body.priority,
           enabled: body.enabled,
         },
-        select: { id: true, title: true, category: true, keywords: true, content: true, priority: true, enabled: true },
+        select: { id: true, title: true, category: true, content: true, enabled: true },
       });
+      invalidateRetrievalCache(request.user!.orgId);
+      return updated;
     } catch (err) {
       logger.error('[auto-reply] sửa kịch bản lỗi:', err);
       return reply.status(500).send({ error: 'Không sửa được mục kịch bản' });
@@ -372,6 +360,7 @@ export async function autoReplyRoutes(app: FastifyInstance) {
       });
       if (!existing) return reply.status(404).send({ error: 'Không tìm thấy mục kịch bản' });
       await prisma.salesPlaybookEntry.delete({ where: { id } });
+      invalidateRetrievalCache(request.user!.orgId);
       return { ok: true };
     } catch (err) {
       logger.error('[auto-reply] xoá kịch bản lỗi:', err);

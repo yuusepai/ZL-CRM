@@ -2,17 +2,30 @@
 import { prisma } from '../../shared/database/prisma-client.js';
 import { config } from '../../config/index.js';
 import { logger } from '../../shared/utils/logger.js';
-import { getProviderConfig, getAvailableProviders } from './provider-registry.js';
+import { getAllProviders, getAvailableProviders, getProviderConfig } from './provider-registry.js';
 import { generateWithAnthropic } from './providers/anthropic.js';
 import { generateWithGemini } from './providers/gemini.js';
 import { generateWithOpenaiCompat } from './providers/openai-compat.js';
 import { generateWithClaudeCli } from './providers/claude-cli.js';
-import { buildReplyDraftPrompt } from './prompts/reply-draft.js';
+import { converseAnthropic } from './providers/anthropic-converse.js';
+import { converseGemini } from './providers/gemini-converse.js';
+import { converseOpenaiCompat } from './providers/openai-converse.js';
+import type { ChatMessage, ConverseResult, ToolChoice, ToolSpec } from './providers/converse.js';
+import { buildAgentSystemPrompt } from './agent/prompt.js';
+import { runAgent } from './agent/loop.js';
+import { parseAgentTurn, renderJsonProtocolPrompt } from './agent/json-protocol.js';
+import { buildRetrievalTools } from './agent/tools.js';
+import {
+  renderPlaybookForPrompt,
+  type ProductHit,
+} from './retrieval.js';
+import { extractMoneyValues, hasMoneyRange } from './text-search.js';
 import { buildSummaryPrompt } from './prompts/summary.js';
 import { buildSentimentPrompt } from './prompts/sentiment.js';
 import { parseAppointmentRuleBased } from './appointment-fallback-parser.js';
+import { pickTaskModel, type AiTaskType } from './task-model.js';
 
-export type AiTaskType = 'reply_draft' | 'summary' | 'sentiment';
+export type { AiTaskType } from './task-model.js';
 
 type MessageContext = { senderType: string; senderName: string | null; content: string | null; sentAt: Date };
 type SentimentResult = { label: 'positive' | 'neutral' | 'negative'; confidence: number; reason: string };
@@ -37,23 +50,95 @@ function buildConversationContext(messages: MessageContext[]) {
     .join('\n');
 }
 
-export async function getProviderApiKey(orgId: string, provider: string) {
-  /* 1. Check registry (env-based) */
-  const providerDef = getProviderConfig(provider);
-  if (providerDef?.authToken) return providerDef.authToken;
+/**
+ * Đánh dấu đúng lượt khách cần trả lời lúc bấm ✨: các tin khách liên tiếp sau
+ * tin cuối của nhân viên. Không có khối này, model đọc 25 tin rồi tự đoán nên
+ * trả lời câu nào và dễ tra/trả lời lại chủ đề cũ đã xử lý xong.
+ */
+function buildReplyTarget(messages: MessageContext[]) {
+  const lastStaff = messages.map((msg) => msg.senderType).lastIndexOf('self');
+  const pending = messages.slice(lastStaff + 1);
+  if (!pending.length) {
+    return 'TIN KHÁCH CẦN TRẢ LỜI: (không có — tin cuối là của nhân viên, khách chưa nhắn thêm. Soạn tin nối tiếp hợp lý, không lặp lại ý nhân viên vừa gửi.)';
+  }
+  return `TIN KHÁCH CẦN TRẢ LỜI (mới nhất, chưa ai trả lời):\n${buildConversationContext(pending)}`;
+}
 
-  /* 2. Fallback: per-org DB setting */
+export async function getProviderApiKey(orgId: string, provider: string) {
+  /* claude-cli chạy bằng gói cước đã đăng nhập trên máy chủ, không có API key.
+   * Chỉ nhận sentinel từ env: nếu lấy key org ở đây thì bất kỳ chuỗi nào dán vào
+   * cũng mở đường spawn `claude -p` mà không cần CLAUDE_CLI_ENABLED. */
+  if (provider === 'claude-cli') return getProviderConfig(provider)?.authToken || '';
+
+  /* 1. Key tổ chức dán trong UI — ưu tiên, vì đây là cấu hình tường minh của org. */
   const setting = await prisma.appSetting.findFirst({
     where: { orgId, settingKey: `ai_${provider}_api_key` },
+    select: { valuePlain: true },
   });
-  return setting?.valuePlain || '';
+  if (setting?.valuePlain) return setting.valuePlain;
+
+  /* 2. Fallback: key trong env của máy chủ (dùng chung mọi org). */
+  return getProviderConfig(provider)?.authToken || '';
+}
+
+/** Che key khi trả về UI: chỉ giữ 4 ký tự cuối. */
+function maskKey(key: string) {
+  return key.length <= 8 ? '••••' : `••••${key.slice(-4)}`;
+}
+
+/**
+ * Danh sách provider cho UI cấu hình: tất cả provider đã khai báo, kèm nguồn key
+ * ('org' nếu org đã dán key, 'env' nếu máy chủ có key, null nếu chưa có gì).
+ * Trả tất cả chứ không lọc sẵn — người dùng cần thấy provider chưa có key để dán vào.
+ */
+export async function listProvidersForOrg(orgId: string) {
+  const rows = await prisma.appSetting.findMany({
+    where: { orgId, settingKey: { startsWith: 'ai_' } },
+    select: { settingKey: true, valuePlain: true },
+  });
+  const orgKeys = new Map(rows.filter((row) => row.valuePlain).map((row) => [row.settingKey, row.valuePlain as string]));
+
+  return getAllProviders().map((provider) => {
+    /* claude-cli không bao giờ báo key org: dòng cấu hình cũ (nếu có) là vô hiệu. */
+    const orgKey = provider.id === 'claude-cli' ? undefined : orgKeys.get(`ai_${provider.id}_api_key`);
+    return {
+      id: provider.id,
+      name: provider.name,
+      models: provider.models,
+      keySource: orgKey ? 'org' : provider.authToken ? 'env' : null,
+      keyMasked: orgKey ? maskKey(orgKey) : null,
+    };
+  });
+}
+
+/** Lưu/xoá key của một provider cho org. Trả về true khi đã xoá. */
+export async function setProviderApiKey(orgId: string, provider: string, apiKey: string | null) {
+  const key = `ai_${provider}_api_key`;
+  if (apiKey === null) {
+    await prisma.appSetting.deleteMany({ where: { orgId, settingKey: key } });
+    return true;
+  }
+  await prisma.appSetting.upsert({
+    where: { orgId_settingKey: { orgId, settingKey: key } },
+    create: { orgId, settingKey: key, valuePlain: apiKey },
+    update: { valuePlain: apiKey },
+  });
+  return false;
 }
 
 export async function getAiConfig(orgId: string) {
   let aiConfig = await prisma.aiConfig.findUnique({ where: { orgId } });
   if (!aiConfig) {
     aiConfig = await prisma.aiConfig.create({
-      data: { orgId, provider: config.aiDefaultProvider, model: config.aiDefaultModel, maxDaily: 500, enabled: true },
+      data: {
+        orgId,
+        provider: config.aiDefaultProvider,
+        model: config.aiDefaultModel,
+        /* Tổ chức mới dùng claude-cli: gợi ý chạy Haiku cho nhanh, đường gửi khách giữ model chung. */
+        suggestModel: config.aiDefaultProvider === 'claude-cli' ? config.claudeCliSuggestModel : null,
+        maxDaily: 500,
+        enabled: true,
+      },
     });
   }
   const availableProviders = getAvailableProviders();
@@ -62,23 +147,63 @@ export async function getAiConfig(orgId: string) {
   return { ...aiConfig, hasAnthropicKey, hasGeminiKey, availableProviders };
 }
 
-export async function updateAiConfig(orgId: string, input: { provider?: string; model?: string; maxDaily?: number; enabled?: boolean }) {
+export async function updateAiConfig(orgId: string, input: { provider?: string; model?: string; suggestModel?: string | null; maxDaily?: number; enabled?: boolean }) {
+  const suggestModel = input.suggestModel === undefined ? undefined : input.suggestModel?.trim() || null;
   return prisma.aiConfig.upsert({
     where: { orgId },
     create: {
       orgId,
       provider: input.provider || config.aiDefaultProvider,
       model: input.model || config.aiDefaultModel,
+      suggestModel: suggestModel ?? null,
       maxDaily: input.maxDaily ?? 500,
       enabled: input.enabled ?? true,
     },
     update: {
       provider: input.provider,
       model: input.model,
+      suggestModel,
       maxDaily: input.maxDaily,
       enabled: input.enabled,
     },
   });
+}
+
+/** Tuỳ chỉnh Agent gợi ý: lời dặn riêng + công tắc cho phép nêu giá. Còn lại Agent tự quyết. */
+export type AgentConfigFields = {
+  agentInstructions: string | null;
+  allowPrices: boolean;
+};
+
+/* Cố định trong code: claude-cli bỏ qua temperature/maxTokens, còn lượng tra cứu
+ * thì Agent tự quyết qua công cụ. */
+const AGENT_CONTEXT_MESSAGES = 25;
+const AGENT_MAX_TOKENS = 900;
+const AGENT_TEMPERATURE = 0.4;
+
+function pickAgentFields(cfg: AgentConfigFields): AgentConfigFields {
+  return { agentInstructions: cfg.agentInstructions, allowPrices: cfg.allowPrices };
+}
+
+export async function getAgentConfig(orgId: string) {
+  return pickAgentFields(await getAiConfig(orgId));
+}
+
+export async function updateAgentConfig(orgId: string, input: Partial<AgentConfigFields>) {
+  await getAiConfig(orgId);
+  const instructions =
+    input.agentInstructions === undefined
+      ? undefined
+      : (typeof input.agentInstructions === 'string' ? input.agentInstructions.trim().slice(0, 4000) : null) || null;
+
+  const updated = await prisma.aiConfig.update({
+    where: { orgId },
+    data: {
+      agentInstructions: instructions,
+      allowPrices: typeof input.allowPrices === 'boolean' ? input.allowPrices : undefined,
+    },
+  });
+  return pickAgentFields(updated);
 }
 
 export async function getAiUsage(orgId: string) {
@@ -94,7 +219,7 @@ export async function getAiUsage(orgId: string) {
   };
 }
 
-async function loadConversation(conversationId: string, orgId: string) {
+async function loadConversation(conversationId: string, orgId: string, take = 40) {
   const conversation = await prisma.conversation.findFirst({
     where: { id: conversationId, orgId },
     include: {
@@ -102,7 +227,7 @@ async function loadConversation(conversationId: string, orgId: string) {
       messages: {
         where: { isDeleted: false },
         orderBy: { sentAt: 'desc' },
-        take: 40,
+        take,
         select: { senderType: true, senderName: true, content: true, sentAt: true },
       },
     },
@@ -111,20 +236,194 @@ async function loadConversation(conversationId: string, orgId: string) {
   return { ...conversation, messages: [...conversation.messages].reverse() };
 }
 
-export async function generateText(provider: string, apiKey: string, model: string, system: string, prompt: string, maxTokens?: number) {
+export async function generateText(
+  provider: string,
+  apiKey: string,
+  model: string,
+  system: string,
+  prompt: string,
+  maxTokens?: number,
+  temperature?: number,
+) {
   const providerDef = getProviderConfig(provider);
   const baseUrl = providerDef?.baseUrl || '';
 
-  if (provider === 'anthropic') return generateWithAnthropic(baseUrl, apiKey, model, system, prompt, maxTokens);
+  if (provider === 'anthropic') return generateWithAnthropic(baseUrl, apiKey, model, system, prompt, maxTokens, temperature);
   if (provider === 'claude-cli') return generateWithClaudeCli(config.claudeCliBin, model, system, prompt, maxTokens);
-  if (provider === 'gemini') return generateWithGemini(baseUrl, apiKey, model, system, prompt, maxTokens);
+  if (provider === 'gemini') return generateWithGemini(baseUrl, apiKey, model, system, prompt, maxTokens, temperature);
 
   /* OpenAI, Qwen, Kimi all use OpenAI-compatible chat/completions API */
-  if (provider === 'openai') return generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens);
-  if (provider === 'qwen') return generateWithOpenaiCompat(`${baseUrl}/compatible-mode/v1/chat/completions`, apiKey, model, system, prompt, maxTokens);
-  if (provider === 'kimi') return generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens);
+  if (provider === 'openai') return generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, {}, {}, temperature);
+  if (provider === 'qwen') return generateWithOpenaiCompat(`${baseUrl}/compatible-mode/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, {}, {}, temperature);
+  if (provider === 'kimi') return generateWithOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, prompt, maxTokens, {}, {}, temperature);
+  if (provider === 'openrouter') {
+    /* Model free của OpenRouter thường là reasoning model. `exclude: true` chỉ ẩn
+     * phần suy nghĩ chứ KHÔNG chặn nó tiêu token: đo thật cho thấy có lượt
+     * `finish=length · completion=1500 · reasoning=1500` và content rỗng. Vì vậy
+     * lượt đầu giữ ngân sách bình thường, nếu rỗng thì gọi lại một lần với
+     * `reasoning.enabled=false` và ngân sách gấp ba — chỉ một lần, không lặp. */
+    const url = `${baseUrl}/chat/completions`;
+    const headers = { 'HTTP-Referer': config.appUrl, 'X-Title': 'Zalo CRM' };
+    const firstBudget = Math.max(maxTokens ?? 900, 1200);
+    try {
+      return await generateWithOpenaiCompat(url, apiKey, model, system, prompt, firstBudget, headers, { reasoning: { exclude: true } }, temperature);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      const spentAllOnReasoning = message.includes('empty content') && message.includes('finish=length');
+      if (!spentAllOnReasoning) throw err;
+      logger.warn(`[ai] ${model} tiêu hết ${firstBudget} token vào reasoning — gọi lại với reasoning.enabled=false và ${firstBudget * 3} token`);
+      return generateWithOpenaiCompat(
+        url,
+        apiKey,
+        model,
+        system,
+        prompt,
+        firstBudget * 3,
+        headers,
+        { reasoning: { enabled: false, exclude: true } },
+        temperature,
+      );
+    }
+  }
 
   throw new Error(`Unsupported AI provider: ${provider}`);
+}
+
+/**
+ * Hội thoại có gọi công cụ. Ba provider HTTP gọi native (schema `tools`), Claude
+ * CLI không nhận schema công cụ nên đi giao thức JSON rồi trả cùng kiểu.
+ */
+export async function converse(
+  provider: string,
+  apiKey: string,
+  model: string,
+  system: string,
+  messages: ChatMessage[],
+  tools: ToolSpec[],
+  toolChoice: ToolChoice = 'auto',
+  maxTokens?: number,
+  temperature?: number,
+): Promise<ConverseResult> {
+  const baseUrl = getProviderConfig(provider)?.baseUrl || '';
+
+  if (provider === 'claude-cli') {
+    const raw = await generateWithClaudeCli(config.claudeCliBin, model, system, renderJsonProtocolPrompt(messages, tools, toolChoice), maxTokens);
+    const turn = parseAgentTurn(raw);
+    if (!turn) return { text: raw, toolCalls: [] };
+    if (turn.kind === 'final') return { text: turn.reply, toolCalls: [] };
+    /* Id chỉ cần khớp giữa lời gọi và kết quả trong cùng một lượt. */
+    return { text: '', toolCalls: [{ id: `cli-${messages.length}`, name: turn.tool, args: turn.args }] };
+  }
+
+  if (provider === 'anthropic') return converseAnthropic(baseUrl, apiKey, model, system, messages, tools, toolChoice, maxTokens, temperature);
+  if (provider === 'gemini') return converseGemini(baseUrl, apiKey, model, system, messages, tools, toolChoice, maxTokens, temperature);
+
+  const headers: Record<string, string> =
+    provider === 'openrouter' ? { 'HTTP-Referer': config.appUrl, 'X-Title': 'Zalo CRM' } : {};
+
+  if (provider === 'qwen') {
+    return converseOpenaiCompat(`${baseUrl}/compatible-mode/v1/chat/completions`, apiKey, model, system, messages, tools, toolChoice, maxTokens, headers, {}, temperature);
+  }
+  if (provider === 'openrouter') {
+    /* `exclude: true` chỉ ẩn phần suy nghĩ, không chặn nó tiêu token — đo thật cho
+     * thấy có lượt finish=length và content rỗng. Lượt đầu giữ ngân sách thường,
+     * rỗng thì gọi lại một lần với reasoning tắt hẳn và ngân sách gấp ba. */
+    const url = `${baseUrl}/chat/completions`;
+    const firstBudget = Math.max(maxTokens ?? 900, 1200);
+    try {
+      return await converseOpenaiCompat(url, apiKey, model, system, messages, tools, toolChoice, firstBudget, headers, { reasoning: { exclude: true } }, temperature);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '';
+      const spentAllOnReasoning = message.includes('empty content') && message.includes('finish=length');
+      if (!spentAllOnReasoning) throw err;
+      logger.warn(`[ai] ${model} tiêu hết ${firstBudget} token vào reasoning — gọi lại với reasoning tắt hẳn và ${firstBudget * 3} token`);
+      return converseOpenaiCompat(url, apiKey, model, system, messages, tools, toolChoice, firstBudget * 3, headers, { reasoning: { enabled: false, exclude: true } }, temperature);
+    }
+  }
+  if (provider === 'openai' || provider === 'kimi') {
+    return converseOpenaiCompat(`${baseUrl}/v1/chat/completions`, apiKey, model, system, messages, tools, toolChoice, maxTokens, headers, {}, temperature);
+  }
+
+  throw new Error(`Unsupported AI provider: ${provider}`);
+}
+
+export type AiConnectionTest = {
+  ok: boolean;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  reply: string;
+  keySource: 'org' | 'env' | null;
+  keyInfo?: { label: string | null; usage: number | null; isFreeTier: boolean | null; limit: number | null };
+};
+
+/**
+ * Gọi một lượt thật với provider đang cấu hình để biết key có dùng được và
+ * model có trả lời không. Prompt cố định, ngắn, không đụng dữ liệu khách hàng.
+ */
+export async function testAiConnection(orgId: string, provider: string, model: string): Promise<AiConnectionTest> {
+  const def = getProviderConfig(provider);
+  if (!def) throw new Error('Provider không tồn tại');
+  if (!model) throw new Error('Chưa chọn model');
+
+  const apiKey = await getProviderApiKey(orgId, provider);
+  if (!apiKey) throw new Error('Chưa có API key cho provider này');
+
+  const rows = await prisma.appSetting.findMany({
+    where: { orgId, settingKey: { startsWith: 'ai_' } },
+    select: { settingKey: true, valuePlain: true },
+  });
+  const keySource = rows.some((row) => row.settingKey === `ai_${provider}_api_key` && row.valuePlain) ? 'org' : def.authToken ? 'env' : null;
+
+  /* OpenRouter có endpoint riêng cho biết key còn hiệu lực và đã tiêu bao nhiêu. */
+  let keyInfo: AiConnectionTest['keyInfo'];
+  if (provider === 'openrouter') {
+    try {
+      const response = await fetch(`${def.baseUrl}/key`, {
+        headers: { authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (response.status === 401) throw new Error('OpenRouter từ chối key (401) — key sai hoặc đã bị xoá');
+      if (response.ok) {
+        const payload = (await response.json()) as {
+          data?: { label?: string | null; usage?: number; is_free_tier?: boolean; limit?: number | null };
+        };
+        keyInfo = {
+          label: payload.data?.label ?? null,
+          usage: payload.data?.usage ?? null,
+          isFreeTier: payload.data?.is_free_tier ?? null,
+          limit: payload.data?.limit ?? null,
+        };
+      }
+    } catch (err) {
+      /* Mất mạng khi hỏi /key không nên chặn lượt thử model: giữ nguyên để bước sau quyết định. */
+      if (err instanceof Error && err.message.includes('401')) throw err;
+    }
+  }
+
+  /* System prompt phải không rỗng: Gemini trả 400 "empty text parameter" nếu gửi
+   * part rỗng, và Anthropic cũng từ chối `system: ''` — sẽ báo key đúng thành lỗi. */
+  const startedAt = Date.now();
+  const reply = await generateText(
+    provider,
+    apiKey,
+    model,
+    'Bạn là trợ lý kiểm tra kết nối. Chỉ trả lời đúng một chữ được yêu cầu.',
+    'Trả lời đúng một chữ: OK',
+    1200,
+    0,
+  );
+  const latencyMs = Date.now() - startedAt;
+
+  return {
+    ok: true,
+    provider,
+    model,
+    latencyMs,
+    reply: reply.trim().slice(0, 200),
+    keySource,
+    ...(keyInfo ? { keyInfo } : {}),
+  };
 }
 
 async function saveSuggestion(input: { orgId: string; conversationId: string; messageId?: string; type: AiTaskType; content: string; confidence: number }) {
@@ -141,10 +440,13 @@ async function saveSuggestion(input: { orgId: string; conversationId: string; me
 }
 
 export async function generateAiOutput(input: { orgId: string; conversationId: string; type: AiTaskType; messageId?: string }) {
-  const [currentConfig, conversation] = await Promise.all([
-    getAiConfig(input.orgId),
-    loadConversation(input.conversationId, input.orgId),
-  ]);
+  const currentConfig = await getAiConfig(input.orgId);
+  /* Agent gợi ý đọc 25 tin; tóm tắt/cảm xúc giữ mặc định 40 như trước. */
+  const conversation = await loadConversation(
+    input.conversationId,
+    input.orgId,
+    input.type === 'reply_draft' ? AGENT_CONTEXT_MESSAGES : undefined,
+  );
 
   if (!currentConfig.enabled) throw new Error('AI is disabled for this organization');
 
@@ -163,6 +465,64 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
   const contextText = buildConversationContext(conversation.messages);
   const language = detectLanguage(contextText);
   const customerName = conversation.contact?.fullName || 'customer';
+
+  /* ── Gợi ý trả lời: agent tự gọi công cụ tra cứu ─────────────────────
+   * Không truy vấn trước. Model đọc hội thoại, tự chọn từ khoá và gọi
+   * search_products / search_playbook / search_templates, đọc kết quả rồi mới
+   * viết tin. Nhờ vậy câu nối tiếp và câu hỏi nhiều vòng không phụ thuộc vào
+   * việc ghép sẵn N tin nhắn thành một truy vấn duy nhất. */
+  if (input.type === 'reply_draft') {
+    const tools = buildRetrievalTools(input.orgId, { allowPrices: currentConfig.allowPrices });
+
+    const system = buildAgentSystemPrompt(language, tools, {
+      instructions: currentConfig.agentInstructions,
+      customerName,
+      protocol: currentConfig.provider === 'claude-cli' ? 'json' : 'native',
+    });
+    const model = pickTaskModel(currentConfig, input.type);
+    const agent = await runAgent({
+      conversation: `Khách: ${customerName}\nLịch sử hội thoại (chỉ để hiểu ngữ cảnh):\n${contextText}\n\n${buildReplyTarget(conversation.messages)}`,
+      system,
+      tools,
+      converse: (messages, specs, choice) =>
+        converse(currentConfig.provider, apiKey, model, system, messages, specs, choice, AGENT_MAX_TOKENS, AGENT_TEMPERATURE),
+    });
+
+    if (!agent.reply.trim()) throw new Error('AI không trả lời sau khi tra cứu — thử lại');
+
+    const content = agent.reply.trim();
+    const warnings = checkMoney(
+      content,
+      agent.products,
+      agent.productsUsed,
+      renderPlaybookForPrompt(agent.playbook),
+    );
+
+    await saveSuggestion({
+      orgId: input.orgId,
+      conversationId: input.conversationId,
+      messageId: input.messageId,
+      type: 'reply_draft',
+      content,
+      confidence: 0.8,
+    });
+
+    return {
+      content,
+      confidence: 0.8,
+      products: agent.products.map((item) => ({ id: item.id, name: item.name, price: item.price })),
+      warnings,
+      trace: agent.trace.map((entry) => ({
+        tool: entry.tool,
+        query: typeof entry.args.query === 'string' ? entry.args.query : '',
+        hits: entry.hits,
+        ms: entry.ms,
+        repeated: !!entry.repeated,
+        error: entry.error,
+      })),
+    };
+  }
+
   const userPrompt = [
     `<conversation_context>`,
     `Customer: ${customerName}`,
@@ -170,11 +530,7 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
     `</conversation_context>`,
   ].join('\n');
 
-  const system = input.type === 'reply_draft'
-    ? buildReplyDraftPrompt(language)
-    : input.type === 'summary'
-      ? buildSummaryPrompt(language)
-      : buildSentimentPrompt(language);
+  const system = input.type === 'summary' ? buildSummaryPrompt(language) : buildSentimentPrompt(language);
 
   const raw = await generateText(currentConfig.provider, apiKey, currentConfig.model, system, userPrompt);
 
@@ -211,6 +567,36 @@ export async function generateAiOutput(input: { orgId: string; conversationId: s
     confidence: 0.8,
   });
   return { content: text, confidence: 0.8 };
+}
+
+/**
+ * Kiểm số tiền tất định: mọi con số trong câu trả lời phải khớp `Product.price`
+ * của đúng các sản phẩm đã chọn cho lượt này. Không khớp thì cảnh báo để người
+ * duyệt thấy trước khi gửi — đây là đường gợi ý, không tự gửi.
+ */
+function checkMoney(content: string, products: ProductHit[], productsUsed: string[], playbookText = ''): string[] {
+  const warnings: string[] = [];
+  const allowed = new Set<number>();
+  for (const product of products) {
+    if (product.price != null) allowed.add(product.price);
+    for (const value of extractMoneyValues(`${product.priceNote ?? ''} ${product.description ?? ''}`)) allowed.add(value);
+  }
+  /* Kịch bản bán hàng có sẵn khoảng giá ("900.000–2.200.000đ/cái"). Đó là nguồn
+   * nội bộ chứ không phải model bịa, nên phải nằm trong danh sách được phép —
+   * nếu không, mọi câu trả lời dùng kịch bản đều bị cảnh báo oan. */
+  for (const value of extractMoneyValues(playbookText)) allowed.add(value);
+
+  const invented = extractMoneyValues(content).filter((value) => !allowed.has(value));
+  if (invented.length > 0) {
+    warnings.push(`Số tiền không có trong bảng giá: ${invented.map((v) => `${v.toLocaleString('vi-VN')}đ`).join(', ')}`);
+  }
+  if (hasMoneyRange(content)) warnings.push('Đang báo khoảng giá — nên hỏi khách chọn mẫu rồi báo đúng giá mẫu đó');
+
+  const known = new Set(products.map((product) => product.name));
+  const unknown = productsUsed.filter((name) => !known.has(name));
+  if (unknown.length > 0) warnings.push(`Tên sản phẩm không có trong bảng giá: ${unknown.join(', ')}`);
+
+  return warnings;
 }
 
 /* ──────────────────────────────────────────────────────────────────────────

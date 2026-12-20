@@ -85,6 +85,9 @@ model Organization {
   groupAutoReplyLogs   GroupAutoReplyLog[]
   groupKnowledge       GroupKnowledge[]
 
+  // Bảng giá sản phẩm cho AI gợi ý (TAKI thêm)
+  products Product[]
+
   @@map("organizations")
 }
 
@@ -1103,13 +1106,44 @@ model MessageTemplate {
   @@map("message_templates")
 }
 
+// Bảng giá sản phẩm — nguồn duy nhất cho mọi con số giá mà AI được phép nêu.
+// Giá lưu bằng đồng (VND) dạng số nguyên; null = "liên hệ báo giá".
+model Product {
+  id          String   @id @default(uuid())
+  orgId       String   @map("org_id")
+  name        String
+  description String?  @db.Text
+  price       Int?
+  priceNote   String?  @map("price_note")
+  unit        String?
+  category    String?
+  enabled     Boolean  @default(true)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  org Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, name])
+  @@index([orgId, enabled])
+  @@map("products")
+}
+
 model AiConfig {
   id        String   @id @default(uuid())
   orgId     String   @unique @map("org_id")
   provider  String   @default("anthropic")
   model     String   @default("claude-sonnet-4-6")
+  /* Model riêng cho nút "AI gợi ý". Rỗng = dùng chung `model`. Tách ra vì gợi ý
+   * cần nhanh (Haiku) trong khi đường tự gửi/nhóm cần chất lượng (Sonnet). */
+  suggestModel String? @map("suggest_model")
   maxDaily  Int      @default(500) @map("max_daily")
   enabled   Boolean  @default(true)
+
+  /* Tuỳ chỉnh Agent gợi ý (nút "AI gợi ý"). Hướng dẫn riêng được nối vào cuối
+   * system prompt. allowPrices = false thì Agent không có công cụ tra bảng giá. */
+  agentInstructions String? @map("agent_instructions") @db.Text
+  allowPrices       Boolean @default(true) @map("allow_prices")
+
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -2388,17 +2422,14 @@ model AutoReplyConfig {
   @@map("auto_reply_configs")
 }
 
-// Kho kịch bản bán hàng do chủ doanh nghiệp soạn. AI chọn mục khớp nhất theo
-// từ khoá rồi bám vào đó, thay vì tự nghĩ ra giá và chính sách.
+// Kho kịch bản bán hàng do chủ doanh nghiệp soạn. AI tra bằng BM25 trên
+// tiêu đề + nội dung rồi bám vào đó, thay vì tự nghĩ ra giá và chính sách.
 model SalesPlaybookEntry {
   id       String  @id @default(uuid())
   orgId    String  @map("org_id")
   title    String
   category String? // vd: bảng giá, xử lý từ chối, chính sách, giới thiệu
-  // Từ khoá kích hoạt, mảng chuỗi. Rỗng = luôn được cân nhắc.
-  keywords Json    @default("[]")
   content  String  @db.Text
-  priority Int     @default(0) // cao hơn thì được ưu tiên đưa vào prompt
   enabled  Boolean @default(true)
 
   createdById String?  @map("created_by_id")
@@ -2408,7 +2439,7 @@ model SalesPlaybookEntry {
   org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
   createdBy User?        @relation("PlaybookCreatedBy", fields: [createdById], references: [id])
 
-  @@index([orgId, enabled, priority])
+  @@index([orgId, enabled])
   @@map("sales_playbook_entries")
 }
 

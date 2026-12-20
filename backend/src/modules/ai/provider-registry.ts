@@ -20,6 +20,14 @@ function m(title: string, value: string): ProviderModel | null {
   return value ? { title, value } : null;
 }
 
+/* Nhãn hiển thị cho model claude-cli: ô chọn chỉ hiện title nên phải ghi rõ tên
+ * model, không để "mặc định" trống nghĩa. */
+const CLI_MODEL_LABELS: Record<string, string> = {
+  'claude-haiku-5-5': 'Claude Haiku 5.5 (khuyến nghị — nhanh)',
+  'claude-sonnet-4-6': 'Claude Sonnet 4.6 (chất lượng cao)',
+  opus: 'Claude Opus (mạnh nhất)',
+};
+
 /** Build full provider definitions from config */
 function buildProviders(): ProviderDef[] {
   return [
@@ -42,10 +50,12 @@ function buildProviders(): ProviderDef[] {
       baseUrl: '',
       authToken: config.claudeCliEnabled ? 'subscription' : '',
       models: [
-        m('Claude Sonnet (gói cước)', config.claudeCliModel),
-        { title: 'Claude Opus (gói cước)', value: 'opus' },
-        { title: 'Claude Haiku (gói cước)', value: 'haiku' },
-      ].filter(Boolean) as ProviderModel[],
+        m(CLI_MODEL_LABELS[config.claudeCliModel] ?? config.claudeCliModel, config.claudeCliModel),
+        { title: 'Claude Haiku 5.5 (khuyến nghị — nhanh)', value: 'claude-haiku-5-5' },
+        { title: 'Claude Sonnet 4.6 (chất lượng cao)', value: 'claude-sonnet-4-6' },
+        { title: 'Claude Opus (mạnh nhất)', value: 'opus' },
+        /* Model mặc định do CLAUDE_CLI_MODEL đặt có thể trùng một dòng ở trên. */
+      ].filter((model, i, all) => !!model && all.findIndex((x) => x?.value === model.value) === i) as ProviderModel[],
     },
     {
       id: 'gemini',
@@ -87,6 +97,18 @@ function buildProviders(): ProviderDef[] {
         m('Moonshot V1', config.kimiDefaultMoonshotV1Model),
       ].filter(Boolean) as ProviderModel[],
     },
+    {
+      // Cổng gom model của nhiều hãng; nhóm ":free" không tốn tiền nhưng bị giới hạn
+      // số lượt mỗi phút/ngày, nên không phù hợp cho chat nhóm tự gửi hàng loạt.
+      id: 'openrouter',
+      name: 'OpenRouter (free)',
+      baseUrl: config.openrouterBaseUrl,
+      authToken: config.openrouterAuthToken,
+      models: config.openrouterModels.map((id) => ({
+        title: `${id.replace(':free', '')} (miễn phí)`,
+        value: id,
+      })),
+    },
   ];
 }
 
@@ -102,4 +124,9 @@ export function getAvailableProviders(): Omit<ProviderDef, 'authToken'>[] {
 /** Returns full config (including authToken) for a single provider */
 export function getProviderConfig(providerId: string): ProviderDef | undefined {
   return providers.find((p) => p.id === providerId);
+}
+
+/** Mọi provider đã khai báo, kèm authToken của env (có thể rỗng). Dùng cho UI cấu hình. */
+export function getAllProviders(): ProviderDef[] {
+  return providers;
 }

@@ -32,7 +32,8 @@ import { zaloRateLimiter } from '../../zalo/zalo-rate-limiter.js';
 import { getAiConfig, getProviderApiKey, generateText } from '../ai-service.js';
 import { buildGroupAutoReplyPrompt } from '../prompts/group-auto-reply.js';
 import { getAutoReplyConfig } from './config-service.js';
-import { matchesAnyKeyword, pickPlaybook } from './context-builder.js';
+import { matchesAnyKeyword } from './context-builder.js';
+import { retrievePlaybook } from '../retrieval.js';
 import { renderBrainForPrompt, learnFromGroup } from './brain-service.js';
 import { notifyOwners, esc } from '../telegram/telegram-assistant.js';
 
@@ -642,7 +643,7 @@ export async function evaluateGroupMessage(input: {
       take: HISTORY_LIMIT,
       select: { senderType: true, senderName: true, content: true, contentType: true, sentAt: true, sentVia: true },
     }),
-    pickPlaybook(orgId, batchText, 5, true),
+    retrievePlaybook(orgId, batchText, 5),
     rule.brainEnabled ? renderBrainForPrompt(conversationId) : Promise.resolve(''),
   ]);
 

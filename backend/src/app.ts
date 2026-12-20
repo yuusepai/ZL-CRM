@@ -153,6 +153,25 @@ async function bootstrap() {
     }
   });
 
+  // DELETE không có body nhưng vẫn gửi `Content-Type: application/json` (axios, Postman,
+  // curl `-X DELETE` đều vậy) → Fastify ném FST_ERR_CTP_EMPTY_JSON_BODY (400) ngay ở bước
+  // parse, TRƯỚC khi vào handler, nên route xoá không bao giờ chạy.
+  //
+  // Không thay parser `application/json` toàn cục: webhook Facebook đăng ký parser
+  // raw-body riêng cho `application/json` ở scope của nó, đăng ký đè ở root sẽ làm
+  // plugin đó ném FST_ERR_CTP_ALREADY_PRESENT lúc boot.
+  //
+  // Điều kiện KHÔNG xét transfer-encoding: cloudflared nhận HTTP/2 từ trình duyệt (không
+  // có content-length) rồi phát lại xuống origin bằng HTTP/1.1 kèm `Transfer-Encoding:
+  // chunked`, nên nếu loại trừ chunked thì bản sửa chỉ đúng khi gọi thẳng nội bộ và vẫn
+  // 400 trên production. Bỏ content-type ở đây đưa request về parser `/^\/$/` bên dưới:
+  // body rỗng → {}, có body → JSON.parse. DELETE có `Content-Length: N > 0` giữ nguyên.
+  app.addHook('onRequest', async (request) => {
+    if (request.method !== 'DELETE') return;
+    const length = request.headers['content-length'];
+    if (length === undefined || length === '0') delete request.headers['content-type'];
+  });
+
   // Serve compiled frontend assets in production
   if (config.isProduction) {
     await app.register(fastifyStatic, {

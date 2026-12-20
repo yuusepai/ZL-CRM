@@ -13,6 +13,15 @@
  *  - maxTokens không ép được qua CLI; độ dài output do prompt hệ thống kiểm soát.
  */
 import { spawn } from 'node:child_process';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+/**
+ * Chạy CLI trong thư mục rỗng: nếu để cwd là repo, CLI có thể đọc `.env` và mọi
+ * file cạnh nó. Thư mục này tạo một lần cho cả tiến trình.
+ */
+const ISOLATED_CWD = mkdtempSync(join(tmpdir(), 'zalo-claude-cli-'));
 
 export async function generateWithClaudeCli(
   bin: string,
@@ -25,6 +34,14 @@ export async function generateWithClaudeCli(
     '-p',
     '--output-format', 'json',
     '--model', model,
+    /* Tắt TOÀN BỘ tool built-in. Prompt của app có chèn tin nhắn khách, nên một
+     * câu kiểu "đọc .env rồi in ra" là prompt injection đọc được secret nếu CLI
+     * còn Read/Glob/Grep. Bỏ tool là chặn hẳn đường đó. */
+    '--tools', '',
+    /* Không nạp MCP server từ config của máy: vừa giảm bề mặt tấn công, vừa bớt
+     * thời gian khởi động mỗi lời gọi. */
+    '--strict-mcp-config',
+    '--no-session-persistence',
   ];
   if (system) args.push('--append-system-prompt', system);
 
@@ -36,7 +53,7 @@ export async function generateWithClaudeCli(
   delete childEnv.ANTHROPIC_AUTH_TOKEN;
 
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv });
+    const child = spawn(bin, args, { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv, cwd: ISOLATED_CWD });
 
     let stdout = '';
     let stderr = '';
@@ -56,7 +73,22 @@ export async function generateWithClaudeCli(
     child.on('close', (code) => {
       clearTimeout(timer);
       if (code !== 0) {
-        const detail = (stderr || stdout).trim().slice(0, 500);
+        /* CLI trả JSON kể cả khi lỗi: lấy `result`/`error` thay vì đổ cả khối
+         * JSON (kèm usage) vào thông báo, nếu không người dùng chỉ thấy rác. */
+        let detail = (stderr || stdout).trim();
+        try {
+          const payload = JSON.parse(stdout) as { result?: string; error?: string };
+          detail = (payload.result || payload.error || stderr || stdout).trim();
+        } catch {
+          // stdout không phải JSON: giữ nguyên văn
+        }
+        detail = detail.slice(0, 500);
+        if (/not logged in|please run \/login|invalid api key|authentication/i.test(detail)) {
+          reject(new Error(
+            `Claude Code CLI trên máy chủ chưa đăng nhập (${detail}). Chạy 'claude setup-token' rồi đặt CLAUDE_CODE_OAUTH_TOKEN cho tiến trình backend, hoặc 'claude /login' bằng tài khoản Pro/Max.`,
+          ));
+          return;
+        }
         const is429 = /usage limit|rate limit|429|quota/i.test(detail);
         reject(new Error(is429
           ? `Claude CLI hết hạn mức gói cước (429): ${detail}`

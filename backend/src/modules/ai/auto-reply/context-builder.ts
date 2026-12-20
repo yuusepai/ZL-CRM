@@ -11,12 +11,11 @@
  * càng dễ bịa khi bị nhồi quá nhiều thứ không liên quan.
  */
 import { prisma } from '../../../shared/database/prisma-client.js';
+import { retrievePlaybook, retrieveTemplates } from '../retrieval.js';
 
 const HISTORY_LIMIT = 30;
 const PLAYBOOK_LIMIT = 6;
 const TEMPLATE_LIMIT = 8;
-const PLAYBOOK_CHARS = 700;
-const TEMPLATE_CHARS = 300;
 const MESSAGE_CHARS = 400;
 
 function clip(text: string, max: number) {
@@ -45,23 +44,6 @@ export function matchesAnyKeyword(text: string, keywords: string[]): string | nu
 
 export type PlaybookSnippet = { title: string; category: string | null; content: string };
 
-/** Chọn mục kịch bản cho một tin: mục khớp từ khoá lên trước, rồi tới mục ưu tiên cao. */
-export async function pickPlaybook(orgId: string, incomingText: string, limit = PLAYBOOK_LIMIT, onlyMatched = false): Promise<PlaybookSnippet[]> {
-  const rows = await prisma.salesPlaybookEntry.findMany({
-    where: { orgId, enabled: true },
-    orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
-    select: { title: true, category: true, keywords: true, content: true },
-  });
-  const scored = rows.map((row) => {
-    const keywords = Array.isArray(row.keywords) ? (row.keywords as string[]) : [];
-    return { row, matched: keywords.length > 0 && !!matchesAnyKeyword(incomingText, keywords) };
-  });
-  // onlyMatched: nhóm đông người không được nhận kịch bản lệch chủ đề (vd kịch bản bán máy chen vào câu hỏi giờ giải lao).
-  return [...scored.filter((s) => s.matched), ...(onlyMatched ? [] : scored.filter((s) => !s.matched))]
-    .slice(0, limit)
-    .map(({ row }) => ({ title: row.title, category: row.category, content: clip(row.content, PLAYBOOK_CHARS) }));
-}
-
 export type AutoReplyContext = {
   customer: Record<string, unknown>;
   history: Array<{ who: string; at: string; text: string }>;
@@ -78,7 +60,7 @@ export async function buildAutoReplyContext(input: {
 }): Promise<AutoReplyContext> {
   const { orgId, conversationId, contactId, incomingText } = input;
 
-  const [messages, contact, notes, playbookRows, templateRows] = await Promise.all([
+  const [messages, contact, notes, playbook, templates] = await Promise.all([
     prisma.message.findMany({
       where: { conversationId, isDeleted: false },
       orderBy: { sentAt: 'desc' },
@@ -108,43 +90,9 @@ export async function buildAutoReplyContext(input: {
         })
       : [],
 
-    prisma.salesPlaybookEntry.findMany({
-      where: { orgId, enabled: true },
-      orderBy: [{ priority: 'desc' }, { createdAt: 'asc' }],
-      select: { title: true, category: true, keywords: true, content: true, priority: true },
-    }),
-
-    prisma.messageTemplate.findMany({
-      where: { orgId },
-      orderBy: { updatedAt: 'desc' },
-      take: 40,
-      select: { name: true, category: true, content: true },
-    }),
+    retrievePlaybook(orgId, incomingText, PLAYBOOK_LIMIT),
+    retrieveTemplates(orgId, incomingText, TEMPLATE_LIMIT),
   ]);
-
-  /* ── Kịch bản: mục khớp từ khoá lên trước, sau đó mới tới mục ưu tiên cao ── */
-  const scored = playbookRows.map((row) => {
-    const keywords = Array.isArray(row.keywords) ? (row.keywords as string[]) : [];
-    const hit = keywords.length > 0 ? matchesAnyKeyword(incomingText, keywords) : null;
-    return { row, matched: !!hit };
-  });
-  const playbook = [
-    ...scored.filter((s) => s.matched),
-    ...scored.filter((s) => !s.matched),
-  ]
-    .slice(0, PLAYBOOK_LIMIT)
-    .map(({ row }) => ({
-      title: row.title,
-      category: row.category,
-      content: clip(row.content, PLAYBOOK_CHARS),
-    }));
-
-  /* ── Mẫu tin: ưu tiên mẫu có từ trùng với tin khách vừa gửi ── */
-  const templatesRanked = templateRows
-    .map((t) => ({ t, matched: !!matchesAnyKeyword(incomingText, [t.name, ...(t.category ? [t.category] : [])]) }))
-    .sort((a, b) => Number(b.matched) - Number(a.matched))
-    .slice(0, TEMPLATE_LIMIT)
-    .map(({ t }) => ({ name: t.name, category: t.category, content: clip(t.content, TEMPLATE_CHARS) }));
 
   /* ── Lịch sử chat: đảo lại theo thứ tự thời gian tăng dần ── */
   const history = [...messages].reverse().map((m) => ({
@@ -182,7 +130,7 @@ export async function buildAutoReplyContext(input: {
     history,
     lastCustomerMessage: clip(incomingText, MESSAGE_CHARS),
     playbook,
-    templates: templatesRanked,
+    templates,
   };
 }
 

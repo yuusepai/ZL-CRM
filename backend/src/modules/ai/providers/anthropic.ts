@@ -1,4 +1,12 @@
-export async function generateWithAnthropic(baseUrl: string, apiKey: string, model: string, system: string, prompt: string, maxTokens = 600) {
+export async function generateWithAnthropic(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  system: string,
+  prompt: string,
+  maxTokens = 600,
+  temperature?: number,
+) {
   const url = `${baseUrl}/v1/messages`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
@@ -14,6 +22,7 @@ export async function generateWithAnthropic(baseUrl: string, apiKey: string, mod
       body: JSON.stringify({
         model,
         max_tokens: maxTokens,
+        ...(temperature === undefined ? {} : { temperature }),
         system,
         messages: [{ role: 'user', content: prompt }],
       }),

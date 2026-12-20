@@ -71,7 +71,11 @@ export const config = {
   /* --- Claude Code CLI provider (gói cước Pro/Max qua OAuth, KHÔNG dùng API key) --- */
   claudeCliEnabled: (envValue('CLAUDE_CLI_ENABLED') || '') === '1',
   claudeCliBin: envValue('CLAUDE_CLI_BIN') || 'claude',
+  /* `model` là model cho mọi đường có thể gửi cho khách (tự gửi 1-1, chat nhóm,
+   * kiểm grounding) nên mặc định giữ Sonnet cho chất lượng. */
   claudeCliModel: envValue('CLAUDE_CLI_MODEL') || 'claude-sonnet-4-6',
+  /* Riêng nút "AI gợi ý" là việc ngắn, cần nhanh: Haiku 5.5 đo được ~9,5s so với ~21s. */
+  claudeCliSuggestModel: envValue('CLAUDE_CLI_SUGGEST_MODEL') || 'claude-haiku-5-5',
 
   geminiBaseUrl: envValue('GEMINI_BASE_URL') || 'https://generativelanguage.googleapis.com',
   geminiAuthToken: envValue('GEMINI_AUTH_TOKEN') || envValue('GEMINI_API_KEY') || '',
@@ -92,6 +96,16 @@ export const config = {
   kimiBaseUrl: envValue('KIMI_BASE_URL') || 'https://api.moonshot.cn',
   kimiAuthToken: envValue('KIMI_AUTH_TOKEN') || '',
   kimiDefaultMoonshotV1Model: envValue('KIMI_DEFAULT_MOONSHOT_V1_MODEL') || '',
+
+  /* OpenRouter — cổng gom nhiều model, có nhóm ":free" miễn phí. baseUrl đã gồm /api/v1. */
+  openrouterBaseUrl: envValue('OPENROUTER_BASE_URL') || 'https://openrouter.ai/api/v1',
+  openrouterAuthToken: envValue('OPENROUTER_AUTH_TOKEN') || envValue('OPENROUTER_API_KEY') || '',
+  // Danh sách model, phân tách bằng dấu phẩy; phần tử đầu là mặc định.
+  // "openrouter/free" để OpenRouter tự chọn một model free còn sống.
+  openrouterModels: (envValue('OPENROUTER_MODELS') || 'z-ai/glm-5.3:free,google/gemma-4-31b-it:free,nvidia/nemotron-3-ultra-550b-a55b:free,openrouter/free')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean),
 
   isProduction: process.env.NODE_ENV === 'production',
 };

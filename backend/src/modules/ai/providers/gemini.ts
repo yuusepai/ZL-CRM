@@ -1,4 +1,12 @@
-export async function generateWithGemini(baseUrl: string, apiKey: string, model: string, system: string, prompt: string, maxTokens = 600) {
+export async function generateWithGemini(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  system: string,
+  prompt: string,
+  maxTokens = 600,
+  temperature?: number,
+) {
   const url = `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60_000);
@@ -9,7 +17,7 @@ export async function generateWithGemini(baseUrl: string, apiKey: string, model:
     // Tham khảo: https://ai.google.dev/gemini-api/docs/thinking
     const isGemini25 = /^gemini-2\.5/i.test(model);
     const generationConfig: Record<string, unknown> = {
-      temperature: 0.4,
+      temperature: temperature ?? 0.4,
       maxOutputTokens: maxTokens,
     };
     if (isGemini25) {
@@ -20,7 +28,9 @@ export async function generateWithGemini(baseUrl: string, apiKey: string, model:
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
+        /* Gemini từ chối part rỗng ("empty text parameter"), nên không gửi trường này
+         * khi không có system prompt — ví dụ lượt gọi thử kết nối. */
+        ...(system.trim() ? { systemInstruction: { parts: [{ text: system }] } } : {}),
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
         generationConfig,
       }),
