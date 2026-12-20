@@ -108,6 +108,8 @@ const routes = [
       { path: 'crm/zalo-labels', name: 'Settings.ZaloLabels',  component: () => import('@/components/settings/ZaloLabelsManagement.vue') },
       { path: 'crm/scoring',     name: 'Settings.Scoring',     component: () => import('@/views/ScoringSettingsView.vue') },
       { path: 'crm/auto-reply',  name: 'Settings.AutoReply',   component: () => import('@/views/settings/AutoReplySettingsView.vue') },
+      { path: 'crm/products',    name: 'Settings.Products',    component: () => import('@/views/settings/ProductCatalogView.vue') },
+      { path: 'crm/ai-agent',    name: 'Settings.AiAgent',     component: () => import('@/views/settings/AiAgentView.vue') },
       { path: 'crm/group-auto-reply', name: 'Settings.GroupAutoReply', component: () => import('@/views/settings/GroupAutoReplySettingsView.vue') },
 
       // 🔌 Channels & Integrations

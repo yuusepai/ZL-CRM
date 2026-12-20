@@ -6,6 +6,19 @@ const api = axios.create({
   timeout: 30000,
 });
 
+/**
+ * Gọi AI phải chờ lâu hơn 30 giây: model free của OpenRouter đo được 10–30 giây,
+ * có lượt chạm 60 giây rồi phải gọi lại. Trước đây axios cắt ở 30 giây nên UI
+ * báo "Không thể tạo gợi ý AI" trong khi backend vẫn đang chạy.
+ */
+const AI_TIMEOUT_MS = 180_000;
+for (const path of ['/ai/suggest', '/ai/summarize', '/ai/sentiment', '/ai/daily-brief/ask', '/ai/test', '/ai/format-rich']) {
+  api.interceptors.request.use((config) => {
+    if ((config.url ?? '').startsWith(path)) config.timeout = AI_TIMEOUT_MS;
+    return config;
+  });
+}
+
 // Token có thể nằm ở localStorage (ghi nhớ) hoặc sessionStorage (phiên tạm).
 function readToken(): string | null {
   return localStorage.getItem('token') || sessionStorage.getItem('token');

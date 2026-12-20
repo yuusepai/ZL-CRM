@@ -132,21 +132,6 @@
 
     </div>
 
-    <!-- AI Format — luôn hiện khi có text trong editor, không phụ thuộc vào toolbar.
-         Nổi ở góc phải trên của vùng editor để user paste text vào là thấy ngay. -->
-    <button
-      v-if="modelValue.trim()"
-      type="button"
-      class="ai-format-btn ai-format-floating"
-      :class="{ loading: aiFormatLoading }"
-      :disabled="aiFormatLoading"
-      title="AI tự format đoạn text — bold tiêu đề, màu giá tiền, size lớn tiêu đề..."
-      @click="onAiFormat"
-    >
-      <SparklesIcon v-if="!aiFormatLoading" :size="14" :stroke-width="2" />
-      <v-progress-circular v-else indeterminate size="12" width="2" />
-      <span>{{ aiFormatLoading ? 'Đang format...' : 'AI Format' }}</span>
-    </button>
 
     <!-- Editor content -->
     <EditorContent :editor="editor" class="editor-content" />
@@ -172,7 +157,6 @@ import {
   List as ListIcon,
   ListOrdered as ListOrderedIcon,
   Code as CodeIcon,
-  Sparkles as SparklesIcon,
 } from 'lucide-vue-next';
 
 const toast = useToast();
@@ -531,7 +515,8 @@ function applyRichPayload(payload: { text: string; styles?: Array<{ st: string; 
   editor.value.commands.focus('end');
 }
 
-defineExpose({ clear, focus, insertText, getRichPayload, applyRichPayload });
+/* Nút AI Format nằm ở thanh công cụ của MessageThread (nút nổi cũ đè lên chữ). */
+defineExpose({ clear, focus, insertText, getRichPayload, applyRichPayload, aiFormat: onAiFormat, aiFormatLoading });
 
 onBeforeUnmount(() => { editor.value?.destroy(); });
 </script>
@@ -672,37 +657,6 @@ onBeforeUnmount(() => { editor.value?.destroy(); });
 }
 .size-check { color: var(--smax-primary, #2962ff); font-weight: 700; }
 
-/* AI Format button — gradient tím-xanh kiểu "magic" */
-.ai-format-btn {
-  display: inline-flex; align-items: center; gap: 4px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 13px;
-  border: 0;
-  background: linear-gradient(135deg, #7c3aed 0%, #2962ff 100%);
-  color: white;
-  font-size: 11px; font-weight: 600;
-  cursor: pointer;
-  transition: transform 0.12s ease, opacity 0.12s ease, box-shadow 0.12s ease;
-  white-space: nowrap;
-}
-.ai-format-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 3px 10px rgba(124, 58, 237, 0.35);
-}
-.ai-format-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.ai-format-btn.loading {
-  opacity: 0.8;
-}
-.ai-format-floating {
-  position: absolute;
-  top: 6px;
-  right: 8px;
-  z-index: 5;
-}
 .rich-text-editor { position: relative; }
 
 /* Editor content */

@@ -113,87 +113,16 @@
       </v-card-actions>
     </v-card>
 
-    <!-- ════════ Kho kịch bản ════════ -->
+    <!-- Kho kịch bản đã chuyển sang trang riêng vì nó là dữ liệu Agent tra bằng công cụ. -->
     <v-card variant="outlined">
-      <v-card-title class="d-flex align-center text-body-1">
-        Kho kịch bản bán hàng
-        <v-spacer />
-        <v-btn size="small" color="primary" variant="tonal" @click="openNew">Thêm mục</v-btn>
-      </v-card-title>
-      <v-card-text>
-        <p class="ar-hint">
-          AI chỉ được nêu giá, chính sách và cam kết dựa trên những mục ở đây. Kho trống thì AI sẽ
-          tránh mọi con số và hẹn khách để nhân viên trả lời.
-        </p>
-
-        <v-alert v-if="playbook.length === 0" type="info" density="compact" variant="tonal">
-          Chưa có mục nào. Thêm ít nhất bảng giá và cách xử lý từ chối thường gặp.
-        </v-alert>
-
-        <v-table v-else density="compact">
-          <thead>
-            <tr>
-              <th>Tiêu đề</th>
-              <th>Nhóm</th>
-              <th>Từ khoá kích hoạt</th>
-              <th class="text-center">Ưu tiên</th>
-              <th class="text-center">Bật</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="entry in playbook" :key="entry.id">
-              <td class="ar-cell-title">{{ entry.title }}</td>
-              <td>{{ entry.category || '—' }}</td>
-              <td class="ar-cell-kw">
-                <span v-if="!entry.keywords?.length" class="text-grey">luôn cân nhắc</span>
-                <v-chip v-for="kw in entry.keywords" :key="kw" size="x-small" class="mr-1">{{ kw }}</v-chip>
-              </td>
-              <td class="text-center">{{ entry.priority }}</td>
-              <td class="text-center">
-                <v-icon size="18" :color="entry.enabled ? 'success' : 'grey'">
-                  {{ entry.enabled ? 'mdi-check-circle' : 'mdi-minus-circle-outline' }}
-                </v-icon>
-              </td>
-              <td class="text-right">
-                <v-btn size="x-small" variant="text" icon="mdi-pencil" @click="openEdit(entry)" />
-                <v-btn size="x-small" variant="text" icon="mdi-delete-outline" color="error" @click="remove(entry)" />
-              </td>
-            </tr>
-          </tbody>
-        </v-table>
+      <v-card-title class="text-body-1">Kho kịch bản bán hàng</v-card-title>
+      <v-card-text class="text-body-2">
+        Kho kịch bản (xử lý "đắt quá", chính sách bảo hành, bảng giá…) nay nằm ở
+        <router-link to="/settings/crm/ai-agent">Cài đặt → AI &amp; Agent gợi ý</router-link>,
+        nơi Agent tra nó bằng công cụ khi soạn gợi ý.
       </v-card-text>
     </v-card>
 
-    <!-- ════════ Hộp thoại soạn mục kịch bản ════════ -->
-    <v-dialog v-model="dialog" max-width="640">
-      <v-card class="ar-dialog">
-        <v-card-title>{{ editing?.id ? 'Sửa mục kịch bản' : 'Thêm mục kịch bản' }}</v-card-title>
-        <v-card-text>
-          <v-alert v-if="formError" type="error" density="compact" class="mb-3">{{ formError }}</v-alert>
-          <v-text-field v-model="form.title" label="Tiêu đề" counter="200" class="mb-2" />
-          <v-text-field v-model="form.category" label="Nhóm (tuỳ chọn)" placeholder="bảng giá / chính sách / xử lý từ chối" class="mb-2" />
-          <v-combobox
-            v-model="form.keywords"
-            label="Từ khoá kích hoạt"
-            multiple chips closable-chips
-            class="mb-2"
-            hint="Khách nhắn trúng một trong các từ này thì mục được ưu tiên đưa cho AI. Để trống nếu luôn muốn dùng."
-            persistent-hint
-          />
-          <v-textarea v-model="form.content" label="Nội dung" rows="8" counter="8000" class="mt-3" />
-          <div class="d-flex align-center" style="gap: 24px;">
-            <v-text-field v-model.number="form.priority" type="number" label="Ưu tiên (0-100)" min="0" max="100" density="compact" style="max-width: 180px;" />
-            <v-switch v-model="form.enabled" color="primary" inset label="Đang bật" hide-details />
-          </div>
-        </v-card-text>
-        <v-card-actions>
-          <v-spacer />
-          <v-btn variant="text" @click="dialog = false">Huỷ</v-btn>
-          <v-btn color="primary" :loading="savingEntry" @click="saveEntry">Lưu</v-btn>
-        </v-card-actions>
-      </v-card>
-    </v-dialog>
   </div>
 </template>
 
@@ -202,16 +131,6 @@ import { ref, reactive, onMounted } from 'vue';
 import { api } from '@/api';
 import { useToast } from '@/composables/use-toast';
 import DirectAutoReplyCard from '@/components/settings/DirectAutoReplyCard.vue';
-
-interface PlaybookEntry {
-  id: string;
-  title: string;
-  category: string | null;
-  keywords: string[];
-  content: string;
-  priority: number;
-  enabled: boolean;
-}
 
 const toast = useToast();
 
@@ -229,18 +148,10 @@ const config = reactive({
 });
 
 const accountItems = ref<Array<{ title: string; value: string }>>([]);
-const playbook = ref<PlaybookEntry[]>([]);
 const stats = ref<{ total: number; used: number; dismissed: number; usedRate: number } | null>(null);
 const saving = ref(false);
 const loadError = ref('');
 
-const dialog = ref(false);
-const savingEntry = ref(false);
-const formError = ref('');
-const editing = ref<PlaybookEntry | null>(null);
-const form = reactive({
-  title: '', category: '', keywords: [] as string[], content: '', priority: 0, enabled: true,
-});
 
 function errorText(err: unknown, fallback: string) {
   const res = (err as { response?: { data?: { error?: string } } })?.response;
@@ -249,14 +160,12 @@ function errorText(err: unknown, fallback: string) {
 
 async function loadAll() {
   try {
-    const [cfg, pb, st, accounts] = await Promise.all([
+    const [cfg, st, accounts] = await Promise.all([
       api.get('/auto-reply/config'),
-      api.get('/auto-reply/playbook'),
       api.get('/auto-reply/stats').catch(() => ({ data: null })),
       api.get('/zalo-accounts').catch(() => ({ data: [] })),
     ]);
     Object.assign(config, cfg.data, { extraInstruction: cfg.data.extraInstruction ?? '' });
-    playbook.value = pb.data;
     stats.value = st.data;
     const list = Array.isArray(accounts.data) ? accounts.data : (accounts.data?.items ?? []);
     accountItems.value = list.map((a: { id: string; displayName?: string; phone?: string }) => ({
@@ -286,65 +195,6 @@ async function save() {
   }
 }
 
-function openNew() {
-  editing.value = null;
-  formError.value = '';
-  Object.assign(form, { title: '', category: '', keywords: [], content: '', priority: 0, enabled: true });
-  dialog.value = true;
-}
-
-function openEdit(entry: PlaybookEntry) {
-  editing.value = entry;
-  formError.value = '';
-  Object.assign(form, {
-    title: entry.title,
-    category: entry.category ?? '',
-    keywords: [...(entry.keywords ?? [])],
-    content: entry.content,
-    priority: entry.priority,
-    enabled: entry.enabled,
-  });
-  dialog.value = true;
-}
-
-async function saveEntry() {
-  formError.value = '';
-  savingEntry.value = true;
-  try {
-    const body = {
-      title: form.title,
-      category: form.category || null,
-      keywords: form.keywords,
-      content: form.content,
-      priority: form.priority,
-      enabled: form.enabled,
-    };
-    if (editing.value) {
-      await api.put(`/auto-reply/playbook/${editing.value.id}`, body);
-    } else {
-      await api.post('/auto-reply/playbook', body);
-    }
-    dialog.value = false;
-    await loadAll();
-    toast.push('Đã lưu mục kịch bản', 'success');
-  } catch (err) {
-    formError.value = errorText(err, 'Không lưu được');
-  } finally {
-    savingEntry.value = false;
-  }
-}
-
-async function remove(entry: PlaybookEntry) {
-  if (!confirm(`Xoá mục "${entry.title}"?`)) return;
-  try {
-    await api.delete(`/auto-reply/playbook/${entry.id}`);
-    await loadAll();
-    toast.push('Đã xoá', 'success');
-  } catch (err) {
-    toast.push(errorText(err, 'Không xoá được'), 'error');
-  }
-}
-
 onMounted(loadAll);
 </script>
 
@@ -362,9 +212,6 @@ onMounted(loadAll);
 .ar-dash { opacity: 0.5; margin-top: -18px; }
 
 .ar-stats { font-size: 12px; opacity: 0.7; padding-left: 8px; }
-.ar-hint { font-size: 12.5px; opacity: 0.7; margin-bottom: 12px; line-height: 1.5; }
-.ar-cell-title { font-weight: 600; font-size: 13px; }
-.ar-cell-kw { max-width: 280px; }
 
 /* Theme sáng của repo tô rãnh công tắc lúc TẮT gần như trắng → vô hình trên nền trắng.
    Ép màu xám rõ cho trạng thái tắt; lúc bật để Vuetify tô theo color. */
@@ -373,10 +220,4 @@ onMounted(loadAll);
   opacity: 1 !important;
 }
 .ar-settings :deep(.v-switch__thumb) { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
-/* hộp thoại hiển thị tách khỏi trang → cần áp riêng */
-.ar-dialog :deep(.v-selection-control:not(.v-selection-control--dirty) .v-switch__track) {
-  background-color: #aeb6c2 !important;
-  opacity: 1 !important;
-}
-.ar-dialog :deep(.v-switch__thumb) { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
 </style>

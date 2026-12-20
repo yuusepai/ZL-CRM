@@ -243,6 +243,9 @@ export function useChat() {
   const aiSummaryLoading = ref(false);
   const aiSentiment = ref<AiSentiment | null>(null);
   const aiSentimentLoading = ref(false);
+  const aiProducts = ref<Array<{ id: string; name: string; price: number | null }>>([]);
+  const aiWarnings = ref<string[]>([]);
+  const aiTrace = ref<Array<{ tool: string; query?: string; hits: number; ms: number; repeated?: boolean; error?: string }>>([]);
   const aiUsage = ref({ usedToday: 0, maxDaily: 500, remaining: 500, enabled: true });
   const aiConfig = ref<AiConfig>({ provider: 'anthropic', model: 'claude-sonnet-4-6', maxDaily: 500, enabled: true });
   let socket: Socket | null = null;
@@ -265,9 +268,24 @@ export function useChat() {
     conversations.value.find(c => c.id === selectedConvId.value) || null,
   );
 
-  function clearAiState() {
+  /* Mỗi lần bấm ✨ mang một số thứ tự. Gửi tin, bấm × hay đổi hội thoại đều tăng
+   * số này, nên kết quả về trễ (10-13s) của lượt cũ bị bỏ thay vì hiện lại hoặc
+   * rơi sang hội thoại khách khác. */
+  let suggestSeq = 0;
+
+  /** Gợi ý chỉ đúng cho lượt khách lúc bấm ✨: gửi tin xong hoặc bấm × thì bỏ. */
+  function clearAiSuggestion() {
+    suggestSeq++;
+    aiSuggestionLoading.value = false;
     aiSuggestion.value = '';
     aiSuggestionError.value = '';
+    aiProducts.value = [];
+    aiWarnings.value = [];
+    aiTrace.value = [];
+  }
+
+  function clearAiState() {
+    clearAiSuggestion();
     aiSummary.value = '';
     aiSentiment.value = null;
   }
@@ -459,17 +477,25 @@ export function useChat() {
   }
 
   async function generateAiSuggestion() {
-    if (!selectedConvId.value) return;
+    const convId = selectedConvId.value;
+    if (!convId) return;
+    const seq = ++suggestSeq;
+    const stale = () => seq !== suggestSeq || convId !== selectedConvId.value;
     aiSuggestionLoading.value = true;
     aiSuggestionError.value = '';
     try {
-      const res = await api.post('/ai/suggest', { conversationId: selectedConvId.value });
+      const res = await api.post('/ai/suggest', { conversationId: convId });
+      if (stale()) return;
       aiSuggestion.value = res.data.content || '';
+      aiProducts.value = Array.isArray(res.data.products) ? res.data.products : [];
+      aiWarnings.value = Array.isArray(res.data.warnings) ? res.data.warnings : [];
+      aiTrace.value = Array.isArray(res.data.trace) ? res.data.trace : [];
       await fetchAiUsage();
     } catch (err: any) {
+      if (stale()) return;
       aiSuggestionError.value = err.response?.data?.error || 'Không thể tạo gợi ý AI';
     } finally {
-      aiSuggestionLoading.value = false;
+      if (!stale()) aiSuggestionLoading.value = false;
     }
   }
 
@@ -547,6 +573,7 @@ export function useChat() {
 
   async function sendMessage(content: string, replyMessageId?: string | null, styles?: Array<{ st: string; start: number; len: number }>) {
     if (!selectedConvId.value || !content.trim()) return;
+    clearAiSuggestion();
     await sendMessageTo(selectedConvId.value, content, replyMessageId, styles);
   }
 
@@ -821,10 +848,8 @@ export function useChat() {
     aiSuggestion,
     aiSuggestionLoading,
     aiSuggestionError,
-    aiSummary,
-    aiSummaryLoading,
-    aiSentiment,
-    aiSentimentLoading,
+    aiSummary, aiSummaryLoading, aiSentiment, aiSentimentLoading,
+    aiProducts, aiWarnings, aiTrace,
     aiUsage,
     aiConfig,
     fetchConversations,
@@ -836,6 +861,7 @@ export function useChat() {
     sendMessage,
     sendMessageTo,
     generateAiSuggestion,
+    clearAiSuggestion,
     generateAiSummary,
     generateAiSentiment,
     clearAiState,

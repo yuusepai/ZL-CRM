@@ -357,8 +357,12 @@
         :suggestion="aiSuggestion"
         :loading="aiSuggestionLoading"
         :error="aiSuggestionError"
+        :products="aiProducts"
+        :warnings="aiWarnings"
+        :trace="aiTrace"
         @use="applySuggestion"
         @refresh="$emit('ask-ai')"
+        @dismiss="$emit('dismiss-ai')"
       />
 
       <!-- ════════ Input area: toolbar trên textarea (Smax-style) ════════ -->
@@ -417,11 +421,27 @@
           >
             <CalendarClockIcon :size="18" :stroke-width="1.5" />
           </button>
-          <button class="icon-tool" title="Template tin nhắn (gõ /)" @click="openTemplatePopup">
+          <button
+            class="icon-tool"
+            :class="{ active: showTemplatePopup }"
+            data-template-toggle
+            title="Template tin nhắn (gõ /)"
+            @click="toggleTemplatePopup"
+          >
             <ZapIcon :size="18" :stroke-width="1.5" />
           </button>
           <button class="icon-tool ai-btn" title="AI compose" :disabled="aiSuggestionLoading" @click="$emit('ask-ai')">
             <SparklesIcon :size="18" :stroke-width="1.5" />
+          </button>
+          <button
+            class="ai-format-tool"
+            title="AI tự format đoạn text — in đậm ý chính, tô màu giá tiền, chữ lớn cho tiêu đề"
+            :disabled="!inputText.trim() || aiFormatBusy"
+            @click="editorRef?.aiFormat()"
+          >
+            <WandSparklesIcon v-if="!aiFormatBusy" :size="14" :stroke-width="2" />
+            <v-progress-circular v-else indeterminate size="12" width="2" />
+            <span>{{ aiFormatBusy ? 'Đang format...' : 'AI Format' }}</span>
           </button>
         </div>
 
@@ -686,6 +706,7 @@ import {
   CalendarClock as CalendarClockIcon,
   Zap as ZapIcon,
   Sparkles as SparklesIcon,
+  WandSparkles as WandSparklesIcon,
 } from 'lucide-vue-next';
 
 // Reaction detail popup state — anh chốt 2026-05-22: click reaction box → popup
@@ -746,6 +767,9 @@ const props = defineProps<{
   aiSuggestion: string;
   aiSuggestionLoading: boolean;
   aiSuggestionError: string;
+  aiProducts?: Array<{ id: string; name: string; price: number | null }>;
+  aiWarnings?: string[];
+  aiTrace?: Array<{ tool: string; hits: number; ms: number; repeated?: boolean; error?: string }>;
   allConversations?: Conversation[];
   replyingTo?: Message | null;
   editingMessage?: Message | null;
@@ -756,6 +780,7 @@ const emit = defineEmits<{
   send: [content: string, replyMessageId?: string | null, styles?: Array<{ st: string; start: number; len: number }>];
   'toggle-contact-panel': [];
   'ask-ai': [];
+  'dismiss-ai': [];
   'add-reaction': [msgId: string, reaction: string];
   'remove-reaction': [msgId: string, reaction: string];
   'delete-message': [msgId: string];
@@ -832,6 +857,7 @@ async function onLinkedParent() {
   emit('refresh-thread');
 }
 const editorRef = ref<InstanceType<typeof RichTextEditor> | null>(null);
+const aiFormatBusy = computed(() => !!editorRef.value?.aiFormatLoading);
 const currentTypers = computed(() => props.typingUsers || []);
 
 // 2026-05-22 anh chốt Zalo native UX: chỉ tin OUTGOING CUỐI CÙNG mới hiện
@@ -1946,8 +1972,8 @@ function onTypingEvent() {
   }
 }
 
-function openTemplatePopup() {
-  showTemplatePopup.value = true;
+function toggleTemplatePopup() {
+  showTemplatePopup.value = !showTemplatePopup.value;
   templateQuery.value = '';
 }
 
@@ -2669,6 +2695,26 @@ watch(() => props.editingMessage?.id, async (id) => {
 }
 .icon-tool:hover { background: var(--smax-grey-100); color: var(--smax-primary); }
 .icon-tool:focus { outline: none; }
+/* AI Format — gradient tím-xanh kiểu "magic", nằm cuối thanh công cụ */
+.ai-format-tool {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px;
+  margin-left: 4px;
+  padding: 0 10px;
+  border-radius: 13px;
+  border: 0;
+  background: linear-gradient(135deg, #7c3aed 0%, #2962ff 100%);
+  color: white;
+  font-size: 11px; font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, opacity 0.12s ease, box-shadow 0.12s ease;
+}
+.ai-format-tool:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 10px rgba(124, 58, 237, 0.35);
+}
+.ai-format-tool:disabled { opacity: 0.45; cursor: not-allowed; }
 .icon-tool:focus-visible {
   outline: 2px solid var(--smax-primary-soft, #bbdefb);
   outline-offset: -1px;

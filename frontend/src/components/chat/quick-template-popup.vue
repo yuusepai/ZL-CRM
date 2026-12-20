@@ -1,5 +1,5 @@
 <template>
-  <div v-if="visible" class="quick-template-popup" @keydown="onKey">
+  <div v-if="visible" ref="rootRef" class="quick-template-popup" @keydown="onKey">
     <v-card elevation="8" rounded="lg" max-width="420" max-height="360" class="d-flex flex-column">
       <v-list density="compact" nav class="overflow-y-auto flex-grow-1" style="max-height: 240px;">
         <v-list-subheader>Tin nhắn mẫu</v-list-subheader>
@@ -40,7 +40,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { formatInOrgTz } from '@/composables/use-org-timezone';
 
 interface Template {
@@ -121,6 +121,18 @@ function onKey(e: KeyboardEvent) {
     emit('close');
   }
 }
+
+/* Bấm ra ngoài thì đóng. Bỏ qua nút mở popup (data-template-toggle) để nút đó
+ * tự bật/tắt, nếu không mousedown đóng rồi click lại mở ngay. */
+const rootRef = ref<HTMLElement | null>(null);
+function onDocumentPointerDown(e: PointerEvent) {
+  if (!props.visible) return;
+  const target = e.target as Element | null;
+  if (!target || rootRef.value?.contains(target) || target.closest('[data-template-toggle]')) return;
+  emit('close');
+}
+onMounted(() => document.addEventListener('pointerdown', onDocumentPointerDown, true));
+onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocumentPointerDown, true));
 
 // Expose onKey so parent (MessageThread) can forward keyboard events from the textarea
 defineExpose({ onKey });

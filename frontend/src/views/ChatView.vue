@@ -51,6 +51,9 @@
       :ai-suggestion="aiSuggestion"
       :ai-suggestion-loading="aiSuggestionLoading"
       :ai-suggestion-error="aiSuggestionError"
+      :ai-products="aiProducts"
+      :ai-warnings="aiWarnings"
+      :ai-trace="aiTrace"
       :all-conversations="conversations"
       :replying-to="replyingTo"
       :editing-message="editingMessage"
@@ -59,6 +62,7 @@
       class="smax-msg-col"
       @send="sendMessage"
       @ask-ai="generateAiSuggestion"
+      @dismiss-ai="clearAiSuggestion"
       @toggle-contact-panel="showContactPanel = !showContactPanel"
       @add-reaction="onAddReaction"
       @remove-reaction="onRemoveReaction"
@@ -134,8 +138,9 @@ const {
   loadingConvs, loadingMsgs, sendingMsg, searchQuery, accountFilter, extraFilters,
   aiSuggestion, aiSuggestionLoading, aiSuggestionError,
   aiSummary, aiSummaryLoading, aiSentiment, aiSentimentLoading,
+  aiProducts, aiWarnings, aiTrace,
   fetchConversations, fetchAiConfig, fetchMessages, selectConversation, sendMessage,
-  generateAiSuggestion, generateAiSummary, generateAiSentiment,
+  generateAiSuggestion, clearAiSuggestion, generateAiSummary, generateAiSentiment,
   initSocket, destroySocket, getSocket,
   typingConvIds,
 } = useChat();

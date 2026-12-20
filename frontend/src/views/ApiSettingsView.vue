@@ -113,7 +113,7 @@ const saving = ref(false);
 const testing = ref(false);
 const showAiConfig = ref(false);
 const aiSaving = ref(false);
-const aiConfig = ref({ provider: 'anthropic', model: 'claude-sonnet-4-6', maxDaily: 500, enabled: true });
+const aiConfig = ref({ provider: 'anthropic', model: 'claude-sonnet-4-6', suggestModel: null as string | null, maxDaily: 500, enabled: true });
 
 const snack = ref({ show: false, text: '', color: 'success' });
 
@@ -147,11 +147,12 @@ async function loadAiConfig() {
     aiConfig.value = {
       provider: res.data.provider,
       model: res.data.model,
+      suggestModel: res.data.suggestModel ?? null,
       maxDaily: res.data.maxDaily,
       enabled: res.data.enabled,
     };
   } catch {
-    aiConfig.value = { provider: 'anthropic', model: 'claude-sonnet-4-6', maxDaily: 500, enabled: true };
+    aiConfig.value = { provider: 'anthropic', model: 'claude-sonnet-4-6', suggestModel: null, maxDaily: 500, enabled: true };
   }
 }
 
@@ -201,13 +202,14 @@ async function testWebhook() {
   }
 }
 
-async function saveAiConfig(value: { provider: string; model: string; maxDaily: number; enabled: boolean }) {
+async function saveAiConfig(value: { provider: string; model: string; suggestModel: string | null; maxDaily: number; enabled: boolean }) {
   aiSaving.value = true;
   try {
     const res = await api.put('/ai/config', value);
     aiConfig.value = {
       provider: res.data.provider,
       model: res.data.model,
+      suggestModel: res.data.suggestModel ?? null,
       maxDaily: res.data.maxDaily,
       enabled: res.data.enabled,
     };

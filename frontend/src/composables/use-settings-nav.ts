@@ -76,6 +76,8 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       { id: 'zalo-labels', label: 'Tag Zalo native', icon: '⚑', route: '/settings/crm/zalo-labels', permission: 'admin', aliases: ['zalo label'] },
       { id: 'scoring', label: 'Lead scoring', icon: '📊', route: '/settings/crm/scoring', permission: 'admin', aliases: ['điểm', 'chấm điểm'] },
       { id: 'auto-reply', label: 'Trả lời tự động', icon: '🤖', route: '/settings/crm/auto-reply', permission: 'admin', aliases: ['auto reply', 'trả lời tự động', 'nháp', 'ai reply', 'kịch bản', 'playbook'] },
+      { id: 'ai-agent', label: 'AI & Agent gợi ý', icon: '✨', route: '/settings/crm/ai-agent', permission: 'admin', aliases: ['ai', 'agent', 'openrouter', 'provider', 'api key', 'prompt', 'model', 'gợi ý'] },
+      { id: 'products', label: 'Bảng giá sản phẩm', icon: '💰', route: '/settings/crm/products', permission: 'admin', aliases: ['giá', 'sản phẩm', 'product', 'bảng giá', 'học phí'] },
       { id: 'group-auto-reply', label: 'AI trả lời nhóm', icon: '👥', route: '/settings/crm/group-auto-reply', permission: 'admin', aliases: ['nhóm', 'group', 'ai nhóm', 'trả lời nhóm', 'bot nhóm'] },
     ],
   },
